@@ -7,11 +7,22 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Form
+from dotenv import load_dotenv
+from fastapi import FastAPI, Depends, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from ingest import run_ingestion, DATA_DIR
+load_dotenv()
+
+from auth import authenticate_user, create_access_token, get_current_user, require_roles
+from document_security import (
+    MAX_PDF_SIZE_BYTES,
+    PDFValidationError,
+    DuplicatePolicyError,
+    load_doc_metadata,
+    save_versioned_pdf,
+)
+from ingest import run_ingestion, ensure_index_exists, DATA_DIR
 from rag_engine_v2 import HybridRAGEngine
 
 logging.basicConfig(
@@ -32,13 +43,17 @@ telemetry = {
     "cache_hits": 0,
     "abstained_or_blocked": 0,
     "total_latency_ms": 0.0,
-    "queries_by_role": {"analyst": 0, "manager": 0, "executive": 0},
+    "queries_by_role": {"analyst": 0, "manager": 0, "executive": 0, "admin": 0},
 }
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global engine
+    logger.info("Checking vectorstore availability (auto-index on boot)...")
+    rebuilt = ensure_index_exists()
+    if rebuilt:
+        logger.info("Vectorstore auto-built successfully on startup.")
     logger.info("Booting Enterprise RAG v2 Engine...")
     engine = HybridRAGEngine(top_k=3)
     logger.info("RAG Engine ready | Indexed chunks: %d", len(engine.chunks))
@@ -47,9 +62,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Enterprise Policy & Compliance RAG API (v2)",
-    description="Decoupled RAG microservice with Hybrid Search (BM25 + FAISS RRF), Cross-Encoder Reranking, Pre-Retrieval RBAC, and Role-Scoped Semantic Caching.",
-    version="2.0.0",
+    title="Enterprise Policy & Compliance RAG API (v2.1 Secured)",
+    description="JWT-secured RAG microservice with Hybrid Search (BM25 + FAISS RRF), Cross-Encoder Reranking, Fail-Closed Pre-Retrieval RBAC, Versioned PDF Ingestion, and Role-Scoped Semantic Caching.",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -60,7 +75,6 @@ async def request_tracing_and_rate_limit(request: Request, call_next):
     req_id = str(uuid.uuid4())[:8]
     start = time.perf_counter()
 
-    # Exempt health/docs from rate limiting
     if request.url.path.startswith("/api/"):
         client_ip = request.client.host if request.client else "unknown"
         now = time.time()
@@ -93,13 +107,14 @@ async def request_tracing_and_rate_limit(request: Request, call_next):
     return response
 
 
-# --- Pydantic Request/Response Contracts ---
+# --- Pydantic Contracts ---
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=50)
+    password: str = Field(..., min_length=4, max_length=128)
+
+
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=3, max_length=1000, description="User compliance question")
-    role: Literal["analyst", "manager", "executive"] = Field(
-        default="analyst",
-        description="RBAC role used for pre-retrieval document filtering and cache isolation",
-    )
     top_k: int = Field(default=3, ge=1, le=10, description="Number of reranked chunks to send to LLM")
     use_cache: bool = Field(default=True, description="Enable role-scoped semantic caching")
 
@@ -131,39 +146,64 @@ class QueryResponse(BaseModel):
     sources: list[SourceChunk]
 
 
-# --- Endpoints ---
+# --- Public Endpoints ---
 @app.get("/health")
 def health_check():
     if engine is None:
         raise HTTPException(status_code=503, detail="RAG engine not initialized")
     return {
         "status": "healthy",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "indexed_chunks": len(engine.chunks),
         "llm_model": engine.model_name,
         "cache_entries": engine.cache.stats()["total_entries"],
     }
 
 
+@app.post("/api/v1/auth/login")
+def login(payload: LoginRequest):
+    user = authenticate_user(payload.username, payload.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    token = create_access_token(user)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": user,
+    }
+
+
+@app.get("/api/v1/auth/me")
+def get_me(current_user: dict = Depends(get_current_user)):
+    return current_user
+
+
+# --- Authenticated Endpoints ---
 @app.post("/api/v1/query", response_model=QueryResponse)
-def query_policies(payload: QueryRequest):
+def query_policies(
+    payload: QueryRequest,
+    current_user: dict = Depends(get_current_user),
+):
     if engine is None:
         raise HTTPException(status_code=503, detail="RAG engine not initialized")
+
+    # Role is strictly derived from verified JWT token (never trusted from client payload)
+    user_role = current_user["role"]
 
     try:
         result = engine.answer(
             query=payload.query,
-            role=payload.role,
+            role=user_role,
             top_k=payload.top_k,
             use_cache=payload.use_cache,
         )
-    except Exception as exc:
-        logger.exception("Query failed: %s", exc)
-        raise HTTPException(status_code=500, detail=f"Inference error: {str(exc)}")
+    except Exception:
+        logger.exception("Query failed for user=%s role=%s", current_user["username"], user_role)
+        raise HTTPException(status_code=500, detail="Query failed due to an internal error.")
 
     telemetry["total_queries"] += 1
     telemetry["total_latency_ms"] += result["total_ms"]
-    telemetry["queries_by_role"][payload.role] += 1
+    telemetry["queries_by_role"][user_role] = telemetry["queries_by_role"].get(user_role, 0) + 1
     if result["cache_hit"]:
         telemetry["cache_hits"] += 1
     if result["abstained"]:
@@ -172,66 +212,93 @@ def query_policies(payload: QueryRequest):
     return result
 
 
+@app.get("/api/v1/documents")
+def list_policy_documents(current_user: dict = Depends(get_current_user)):
+    """List authorized policy documents along with active version and archive history."""
+    metadata = load_doc_metadata(os.path.join(DATA_DIR, "doc_metadata.json"))
+    user_role = current_user["role"]
+    visible = []
+    for fname, info in sorted(metadata.items()):
+        roles = info.get("allowed_roles", []) if isinstance(info, dict) else []
+        if user_role in roles:
+            visible.append({
+                "filename": fname,
+                "access_level": info.get("access_level", "restricted"),
+                "allowed_roles": roles,
+                "department": info.get("department", "General Policy"),
+                "version": info.get("version", 1),
+                "updated_at": info.get("updated_at"),
+                "history_count": len(info.get("history", [])),
+                "history": info.get("history", []),
+            })
+    return {"count": len(visible), "documents": visible}
+
+
+# --- RAG #1, #2, #3: Admin-Only Validated & Versioned PDF Upload ---
 @app.post("/api/v1/ingest")
 async def ingest_document(
     file: UploadFile = File(...),
-    access_level: Literal["employee", "executive"] = Form("employee"),
+    access_level: Literal["employee", "manager", "executive"] = Form("employee"),
     department: str = Form("Uploaded Policy"),
+    current_user: dict = Depends(require_roles("admin")),
 ):
     if engine is None:
         raise HTTPException(status_code=503, detail="RAG engine not initialized")
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
 
-    safe_name = os.path.basename(file.filename)
-    os.makedirs(DATA_DIR, exist_ok=True)
-    save_path = os.path.join(DATA_DIR, safe_name)
+    # Stream-read with hard 10 MB memory cap before touching disk (RAG #2)
+    chunks = []
+    total_size = 0
+    while True:
+        part = await file.read(1024 * 1024)
+        if not part:
+            break
+        total_size += len(part)
+        if total_size > MAX_PDF_SIZE_BYTES:
+            raise HTTPException(status_code=413, detail="PDF exceeds the 10 MB maximum file size limit.")
+        chunks.append(part)
+    raw_bytes = b"".join(chunks)
 
-    content = await file.read()
-    with open(save_path, "wb") as f:
-        f.write(content)
-
-    # Update RBAC metadata map
-    meta_path = os.path.join(DATA_DIR, "doc_metadata.json")
-    doc_meta = {}
-    if os.path.exists(meta_path):
-        with open(meta_path, "r", encoding="utf-8") as f:
-            doc_meta = json.load(f)
-
-    allowed_roles = ["executive"] if access_level == "executive" else ["analyst", "manager", "executive"]
-    doc_meta[safe_name] = {
-        "access_level": access_level,
-        "allowed_roles": allowed_roles,
-        "department": department,
-    }
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump(doc_meta, f, indent=2)
+    try:
+        saved = save_versioned_pdf(
+            filename=file.filename or "",
+            raw_bytes=raw_bytes,
+            access_level=access_level,
+            department=department,
+            uploaded_by=current_user["username"],
+            data_dir=DATA_DIR,
+            metadata_path=os.path.join(DATA_DIR, "doc_metadata.json"),
+        )
+    except PDFValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except DuplicatePolicyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
     # Re-index FAISS + reload BM25 + invalidate stale semantic cache
-    run_ingestion()
+    ingest_stats = run_ingestion()
     engine.reload_index()
     engine.cache.clear()
 
     return {
         "status": "ingested",
-        "filename": safe_name,
-        "access_level": access_level,
-        "allowed_roles": allowed_roles,
+        "uploaded_by": current_user["username"],
+        **saved,
         "total_indexed_chunks": len(engine.chunks),
+        "skipped_unconfigured_pdfs": ingest_stats["skipped_unconfigured"],
         "cache_invalidated": True,
     }
 
 
+# --- RAG #1: Admin-Only Semantic Cache Clear ---
 @app.delete("/api/v1/cache")
-def clear_semantic_cache():
+def clear_semantic_cache(current_user: dict = Depends(require_roles("admin"))):
     if engine is None:
         raise HTTPException(status_code=503, detail="RAG engine not initialized")
     engine.cache.clear()
-    return {"status": "cache_cleared"}
+    return {"status": "cache_cleared", "cleared_by": current_user["username"]}
 
 
 @app.get("/api/v1/metrics")
-def get_metrics():
+def get_metrics(current_user: dict = Depends(get_current_user)):
     if engine is None:
         raise HTTPException(status_code=503, detail="RAG engine not initialized")
 

@@ -10,9 +10,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# Pre-build FAISS index + RBAC chunk metadata inside the image
-RUN python ingest.py
-
 EXPOSE 8000 8501
 
-CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
+# RAG #5: Auto-build FAISS index on container start if missing/empty, then start FastAPI
+CMD ["sh", "-c", "python -c 'from ingest import ensure_index_exists; ensure_index_exists()' && uvicorn api:app --host 0.0.0.0 --port 8000"]
