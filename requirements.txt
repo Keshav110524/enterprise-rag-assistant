@@ -6,3 +6,8 @@ google-genai
 streamlit
 python-dotenv
 fpdf2
+rank-bm25
+fastapi
+uvicorn
+httpx
+python-multipart

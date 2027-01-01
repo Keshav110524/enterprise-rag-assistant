@@ -1,0 +1,36 @@
+{
+  "AML_Transaction_Monitoring_Policy.pdf": {
+    "access_level": "employee",
+    "allowed_roles": [
+      "analyst",
+      "manager",
+      "executive"
+    ],
+    "department": "Financial Crimes Compliance"
+  },
+  "Corporate_Card_Risk_Policy.pdf": {
+    "access_level": "employee",
+    "allowed_roles": [
+      "analyst",
+      "manager",
+      "executive"
+    ],
+    "department": "Corporate Finance & Risk"
+  },
+  "Compliance_Error_Codes_Catalog.pdf": {
+    "access_level": "employee",
+    "allowed_roles": [
+      "analyst",
+      "manager",
+      "executive"
+    ],
+    "department": "Compliance Operations"
+  },
+  "Executive_Confidential_Board_Memo.pdf": {
+    "access_level": "executive",
+    "allowed_roles": [
+      "executive"
+    ],
+    "department": "Board & Executive Leadership"
+  }
+}

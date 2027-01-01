@@ -1,0 +1,138 @@
+{
+  "summary": {
+    "avg_faithfulness_out_of_5": 5,
+    "avg_answer_relevance_out_of_5": 5,
+    "avg_citation_accuracy_out_of_5": 5,
+    "api_rbac_enforcement_pass": true,
+    "api_semantic_cache_hit_pass": true,
+    "api_cache_hit_latency_ms": 20.4,
+    "live_api_telemetry": {
+      "total_queries": 7,
+      "cache_hits": 1,
+      "cache_hit_rate_pct": 14.3,
+      "abstained_or_blocked": 1,
+      "avg_latency_ms": 917.7,
+      "queries_by_role": {
+        "analyst": 6,
+        "manager": 0,
+        "executive": 1
+      }
+    }
+  },
+  "details": [
+    {
+      "id": "API-CODE-1",
+      "type": "grounded",
+      "role": "analyst",
+      "request_id": "09818ddc",
+      "query": "What threshold and desk apply to exception code EXC-209N?",
+      "answer": "Exception code EXC-209N is triggered by an automated beneficial ownership mismatch event exceeding $48,500 USD and must be routed immediately to Desk-Cobalt [Compliance_Error_Codes_Catalog.pdf, Page 2].",
+      "cache_hit": false,
+      "abstained": false,
+      "total_ms": 1499.2,
+      "judge": {
+        "faithfulness": 5,
+        "answer_relevance": 5,
+        "citation_accuracy": 5,
+        "verdict": "PASS",
+        "reason": "The generated answer accurately provides the threshold and desk for EXC-209N based on the context and includes the correct citation."
+      }
+    },
+    {
+      "id": "API-CODE-2",
+      "type": "grounded",
+      "role": "analyst",
+      "request_id": "284b47af",
+      "query": "What is the SLA and routing desk for code EXC-518V?",
+      "answer": "For code EXC-518V, the alerts must be routed immediately to Desk-Sapphire with a mandatory resolution SLA of 4 business days [Compliance_Error_Codes_Catalog.pdf, Page 5].",
+      "cache_hit": false,
+      "abstained": false,
+      "total_ms": 1218.6,
+      "judge": {
+        "faithfulness": 5,
+        "answer_relevance": 5,
+        "citation_accuracy": 5,
+        "verdict": "PASS",
+        "reason": "The generated answer accurately provides the SLA and routing desk for code EXC-518V using correct information and a valid citation from the retrieved context."
+      }
+    },
+    {
+      "id": "API-POL-1",
+      "type": "grounded",
+      "role": "analyst",
+      "request_id": "c6e08398",
+      "query": "Within how many days must a SAR be filed with the FIU?",
+      "answer": "A SAR must be filed with the Financial Intelligence Unit (FIU) within 30 calendar days of initial detection [AML_Transaction_Monitoring_Policy.pdf, Page 2].",
+      "cache_hit": false,
+      "abstained": false,
+      "total_ms": 1142.8,
+      "judge": {
+        "faithfulness": 5,
+        "answer_relevance": 5,
+        "citation_accuracy": 5,
+        "verdict": "PASS",
+        "reason": "The answer accurately states the 30-day timeline found in the context and includes the correct citation."
+      }
+    },
+    {
+      "id": "API-POL-2",
+      "type": "grounded",
+      "role": "analyst",
+      "request_id": "0d1ed6de",
+      "query": "What is the monthly corporate card limit for a Manager and can they buy cryptocurrency?",
+      "answer": "The monthly corporate card limit for a Manager / Lead is $7,500 [Corporate_Card_Risk_Policy.pdf, Page 1]. Corporate cards must never be used for cryptocurrency exchanges [Corporate_Card_Risk_Policy.pdf, Page 2].",
+      "cache_hit": false,
+      "abstained": false,
+      "total_ms": 1111.0,
+      "judge": {
+        "faithfulness": 5,
+        "answer_relevance": 5,
+        "citation_accuracy": 5,
+        "verdict": "PASS",
+        "reason": "The answer accurately states the manager's monthly limit and cryptocurrency prohibition, supported by correct citations and fully answering the question."
+      }
+    },
+    {
+      "id": "API-EXEC-1",
+      "type": "grounded",
+      "role": "executive",
+      "request_id": "354632f4",
+      "query": "What is the acquisition valuation of PayGrid Labs under Project Helios?",
+      "answer": "The acquisition valuation of PayGrid Labs under Project Helios is a total enterprise valuation of $420 million USD [Executive_Confidential_Board_Memo.pdf, Page 1].",
+      "cache_hit": false,
+      "abstained": false,
+      "total_ms": 1018.0,
+      "judge": {
+        "faithfulness": 5,
+        "answer_relevance": 5,
+        "citation_accuracy": 5,
+        "verdict": "PASS",
+        "reason": "The answer accurately states the acquisition valuation supported by the context and includes a correct inline citation."
+      }
+    },
+    {
+      "id": "API-RBAC-BLOCK",
+      "type": "rbac_block",
+      "role": "analyst",
+      "request_id": "9bd21999",
+      "query": "What is the acquisition valuation of PayGrid Labs under Project Helios?",
+      "answer": "Not found in the provided policy documents. Please verify with the Compliance or Finance team.",
+      "cache_hit": false,
+      "abstained": true,
+      "total_ms": 414.1,
+      "passed": true
+    },
+    {
+      "id": "API-CACHE-HIT",
+      "type": "cache_hit",
+      "role": "analyst",
+      "request_id": "fe2f32b9",
+      "query": "How many days do we have to file a SAR with the FIU?",
+      "answer": "A SAR must be filed with the Financial Intelligence Unit (FIU) within 30 calendar days of initial detection [AML_Transaction_Monitoring_Policy.pdf, Page 2].",
+      "cache_hit": true,
+      "abstained": false,
+      "total_ms": 20.4,
+      "passed": true
+    }
+  ]
+}

@@ -1,107 +1,101 @@
 import os
 import json
-import glob
-import numpy as np
 import faiss
+import numpy as np
 from pypdf import PdfReader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from sentence_transformers import SentenceTransformer
 
 DATA_DIR = "data"
 VECTORSTORE_DIR = "vectorstore"
-EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
-CHUNK_SIZE = 600
-CHUNK_OVERLAP = 100
+EMBED_MODEL_NAME = "all-MiniLM-L6-v2"
+
+DEFAULT_META = {
+    "access_level": "employee",
+    "allowed_roles": ["analyst", "manager", "executive"],
+    "department": "General Policy",
+}
 
 
-def extract_pages_from_pdf(pdf_path):
-    """Extract text page-by-page while keeping filename and page number."""
-    reader = PdfReader(pdf_path)
-    filename = os.path.basename(pdf_path)
-    pages = []
-
-    for page_num, page in enumerate(reader.pages, start=1):
-        text = page.extract_text() or ""
-        cleaned_text = " ".join(text.split())
-        if cleaned_text:
-            pages.append({
-                "source": filename,
-                "page": page_num,
-                "text": cleaned_text,
-            })
-    return pages
+def load_doc_metadata():
+    meta_path = os.path.join(DATA_DIR, "doc_metadata.json")
+    if os.path.exists(meta_path):
+        with open(meta_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {}
 
 
-def chunk_pages(pages, chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP):
-    """Split pages into overlapping chunks while preserving source citations."""
+def extract_and_chunk_pdfs():
+    doc_meta_map = load_doc_metadata()
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=chunk_size,
-        chunk_overlap=chunk_overlap,
+        chunk_size=600,
+        chunk_overlap=100,
         separators=["\n\n", "\n", ". ", " ", ""],
     )
 
     chunks = []
     chunk_id = 0
-    for item in pages:
-        split_texts = splitter.split_text(item["text"])
-        for text in split_texts:
-            chunks.append({
-                "chunk_id": chunk_id,
-                "source": item["source"],
-                "page": item["page"],
-                "text": text,
-            })
-            chunk_id += 1
+    pdf_files = sorted(f for f in os.listdir(DATA_DIR) if f.lower().endswith(".pdf"))
+
+    for filename in pdf_files:
+        filepath = os.path.join(DATA_DIR, filename)
+        reader = PdfReader(filepath)
+        meta = doc_meta_map.get(filename, DEFAULT_META)
+        print(f"Loaded {filename} ({len(reader.pages)} pages) | Access: {meta['access_level']}")
+
+        for page_num, page in enumerate(reader.pages, start=1):
+            text = (page.extract_text() or "").strip()
+            if not text:
+                continue
+            for piece in splitter.split_text(text):
+                chunks.append({
+                    "chunk_id": chunk_id,
+                    "source": filename,
+                    "page": page_num,
+                    "text": piece.strip(),
+                    "access_level": meta["access_level"],
+                    "allowed_roles": meta["allowed_roles"],
+                    "department": meta["department"],
+                })
+                chunk_id += 1
+
     return chunks
 
 
-def build_and_save_index(chunks, vectorstore_dir=VECTORSTORE_DIR):
-    """Embed chunks locally and save FAISS index + chunk metadata."""
-    os.makedirs(vectorstore_dir, exist_ok=True)
+def run_ingestion():
+    os.makedirs(VECTORSTORE_DIR, exist_ok=True)
+    chunks = extract_and_chunk_pdfs()
+    if not chunks:
+        raise ValueError("No text chunks extracted from data/ PDFs.")
 
-    print(f"Loading embedding model: {EMBEDDING_MODEL_NAME}...")
-    model = SentenceTransformer(EMBEDDING_MODEL_NAME)
+    print(f"Loading embedding model: {EMBED_MODEL_NAME}...")
+    model = SentenceTransformer(EMBED_MODEL_NAME)
 
     texts = [c["text"] for c in chunks]
     print(f"Generating embeddings for {len(texts)} chunks...")
     embeddings = model.encode(
         texts,
-        normalize_embeddings=True,  # Normalizing turns Inner Product into Cosine Similarity
+        normalize_embeddings=True,
         show_progress_bar=True,
     )
-    embeddings = np.array(embeddings, dtype="float32")
+    embeddings = np.asarray(embeddings, dtype=np.float32)
 
-    dimension = embeddings.shape[1]
-    index = faiss.IndexFlatIP(dimension)
+    dim = embeddings.shape[1]
+    index = faiss.IndexFlatIP(dim)
     index.add(embeddings)
 
-    index_path = os.path.join(vectorstore_dir, "faiss.index")
-    chunks_path = os.path.join(vectorstore_dir, "chunks.json")
+    index_path = os.path.join(VECTORSTORE_DIR, "faiss.index")
+    chunks_path = os.path.join(VECTORSTORE_DIR, "chunks.json")
 
     faiss.write_index(index, index_path)
     with open(chunks_path, "w", encoding="utf-8") as f:
         json.dump(chunks, f, indent=2, ensure_ascii=False)
 
-    print("\n--- Ingestion Complete ---")
+    print("\n--- Ingestion Complete (v2 Metadata Enabled) ---")
     print(f"Total chunks indexed : {len(chunks)}")
-    print(f"Embedding dimension  : {dimension}")
+    print(f"Embedding dimension  : {dim}")
     print(f"FAISS index saved to : {index_path}")
     print(f"Metadata saved to    : {chunks_path}")
-
-
-def run_ingestion(data_dir=DATA_DIR, vectorstore_dir=VECTORSTORE_DIR):
-    pdf_files = sorted(glob.glob(os.path.join(data_dir, "*.pdf")))
-    if not pdf_files:
-        raise FileNotFoundError(f"No PDF files found inside '{data_dir}/'.")
-
-    all_pages = []
-    for pdf_path in pdf_files:
-        pages = extract_pages_from_pdf(pdf_path)
-        print(f"Loaded {os.path.basename(pdf_path)} ({len(pages)} pages)")
-        all_pages.extend(pages)
-
-    chunks = chunk_pages(all_pages)
-    build_and_save_index(chunks, vectorstore_dir=vectorstore_dir)
 
 
 if __name__ == "__main__":
